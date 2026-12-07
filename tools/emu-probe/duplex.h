@@ -80,6 +80,13 @@ typedef struct {
     /// looking at; packets are sized from the feedback endpoint, because a
     /// thinned capture stream cannot size them.
     uint32_t capture_duty;
+    /// Bytes requested from the capture endpoint on every service interval.
+    ///
+    /// Zero keeps the endpoint's full wMaxPacketSize. A smaller nonzero value
+    /// keeps the IN transaction cadence unchanged while reducing its payload.
+    /// This is a diagnostic mode only: truncated capture cannot be used as the
+    /// playback clock, so playback is sized from the feedback endpoint.
+    uint32_t capture_request_bytes;
     /// Milliseconds to start the playback schedule after the capture one.
     ///
     /// Both schedules start on the same bus frame by default, so their

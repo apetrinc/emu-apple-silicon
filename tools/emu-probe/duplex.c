@@ -94,6 +94,7 @@ struct DuplexCtx {
      * in the request, polled ones included. */
     uint32_t capture_duty;
     uint32_t capture_entries;
+    uint32_t capture_request_bytes;
     /* The last feedback value that passed the band check, and the Q16.16
      * residue of accumulating it. Only playback_only reads them. */
     uint32_t fb_plan_q16;
@@ -269,7 +270,7 @@ static IOReturn submit_capture(Request* req)
     for (uint32_t i = 0; i < ctx->capture_entries; i++) {
         /* The API stamps this key and overwrites it as entries land. */
         req->frames[i].frStatus   = kUSBLowLatencyIsochTransferKey;
-        req->frames[i].frReqCount = ctx->in_max;
+        req->frames[i].frReqCount = (UInt16)ctx->capture_request_bytes;
         req->frames[i].frActCount = 0;
     }
 
@@ -388,8 +389,13 @@ static void capture_complete(void* refcon, IOReturn result, void* arg0)
 
     bool settled = ctx->intervals_elapsed >= ctx->settle_intervals;
 
+    size_t packet_offset = 0;
     for (uint32_t i = 0; i < ctx->capture_entries; i++) {
         const IOUSBLowLatencyIsocFrame* f = &req->frames[i];
+        const uint8_t* packet =
+            (const uint8_t*)req->buffer + packet_offset;
+        packet_offset += f->frReqCount;
+
         /* Playback counts the intervals when the device is sizing the packets,
          * so capture must not count them a second time. */
         if (!ctx->size_from_device) ctx->intervals_elapsed++;
@@ -414,9 +420,10 @@ static void capture_complete(void* refcon, IOReturn result, void* arg0)
          * frActCount -- and where it does not, the host's byte count and the
          * device's disagree, which is worth knowing whichever one is right. */
         if (f->frActCount % ctx->bytes_per_frame != 0) {
-            const uint8_t* p = (const uint8_t*)req->buffer + (size_t)i * ctx->in_max;
-            uint32_t hdr = (uint32_t)p[0] | ((uint32_t)p[1] << 8)
-                         | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+            uint32_t hdr = (uint32_t)packet[0]
+                         | ((uint32_t)packet[1] << 8)
+                         | ((uint32_t)packet[2] << 16)
+                         | ((uint32_t)packet[3] << 24);
             ctx->hdr_packets++;
             if (hdr == f->frActCount) ctx->hdr_agree++;
             else if (ctx->hdr_sample_n < FB_SAMPLES) {
@@ -874,8 +881,9 @@ int emu_duplex_run(IOUSBDeviceInterface500** dev,
     ctx->playback_only    = cfg->playback_only;
     ctx->capture_idle     = cfg->capture_idle;
     ctx->sync_delay_ms    = cfg->sync_delay_ms;
-    ctx->capture_duty     = cfg->capture_duty;
-    ctx->fb_raw           = cfg->feedback_raw;
+    ctx->capture_duty          = cfg->capture_duty;
+    ctx->capture_request_bytes = cfg->capture_request_bytes;
+    ctx->fb_raw                = cfg->feedback_raw;
     ctx->request_ms       = cfg->request_ms ? cfg->request_ms : REQUEST_MS;
     if (ctx->request_ms > REQUEST_MS) ctx->request_ms = REQUEST_MS;
     ctx->num_requests     = SCHEDULE_DEPTH_MS / ctx->request_ms;
@@ -884,7 +892,9 @@ int emu_duplex_run(IOUSBDeviceInterface500** dev,
      * arrive for a fraction of the intervals and the queue would starve for
      * the rest. */
     ctx->size_from_device = cfg->playback_only || cfg->capture_idle
-                         || cfg->capture_duty > 1 || cfg->plan_from_device;
+                         || cfg->capture_duty > 1
+                         || cfg->capture_request_bytes > 0
+                         || cfg->plan_from_device;
 
     /* Playback is interface 1, capture interface 2. In playback_only the
      * capture interface is not opened, not claimed and not moved off alt 0 --
@@ -922,6 +932,22 @@ int emu_duplex_run(IOUSBDeviceInterface500** dev,
     }
     if (in_intf && !emu_find_isoc_pipe(in_intf, kUSBIn, &ctx->in_pipe, &ctx->in_max)) {
         fprintf(stderr, "error: no isochronous IN pipe\n");
+        goto cleanup;
+    }
+
+    if (ctx->capture_request_bytes == 0) {
+        ctx->capture_request_bytes = ctx->in_max;
+    } else if (ctx->playback_only || ctx->capture_idle) {
+        fprintf(stderr, "error: cap= requires ordinary play mode\n");
+        goto cleanup;
+    } else if (ctx->capture_duty > 1) {
+        fprintf(stderr, "error: cap= and duty= cannot be combined\n");
+        goto cleanup;
+    } else if (ctx->capture_request_bytes < 4 ||
+               ctx->capture_request_bytes > ctx->in_max) {
+        fprintf(stderr,
+                "error: cap= must be between 4 and %u bytes\n",
+                ctx->in_max);
         goto cleanup;
     }
 
@@ -1019,6 +1045,11 @@ int emu_duplex_run(IOUSBDeviceInterface500** dev,
         printf("        capture polled %u of every %u intervals (1 in %u); "
                "packets sized from 0x81\n",
                ctx->capture_entries, ctx->entries_per_request, ctx->capture_duty);
+    }
+    if (cfg->capture_request_bytes > 0) {
+        printf("        capture requests %u bytes on every interval; "
+               "packets sized from 0x81\n",
+               ctx->capture_request_bytes);
     }
     if (ctx->fb_pipe) {
         printf("        feedback iface 1 pipe %u, wMaxPacketSize %u, bInterval %u\n",

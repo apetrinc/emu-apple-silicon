@@ -662,6 +662,7 @@ static void usage(void)
         "                       the 0.5 ms endpoint where the rate offers both,\n"
         "                       'delay=<ms>' starts playback that far after capture,\n"
         "                       'duty=<n>' polls capture on 1 interval in n,\n"
+        "                       'cap=<bytes>' polls every interval with a limited payload,\n"
         "                       'fbtrace=<f.csv>' logs 0x81 against host time,\n"
         "                       'plan=device' sizes packets from 0x81 in full duplex,\n"
         "                       'req=<ms>' audio queued per request (1 to 8, default 8),\n"
@@ -766,6 +767,9 @@ int main(int argc, char** argv)
                         cfg.feedback_trace = argv[i] + 8;
                     else if (strncmp(argv[i], "duty=", 5) == 0)
                         cfg.capture_duty = (uint32_t)strtoul(argv[i] + 5, NULL, 10);
+                    else if (strncmp(argv[i], "cap=", 4) == 0)
+                        cfg.capture_request_bytes =
+                            (uint32_t)strtoul(argv[i] + 4, NULL, 10);
                     else if (strncmp(argv[i], "delay=", 6) == 0)
                         cfg.sync_delay_ms = (uint32_t)strtoul(argv[i] + 6, NULL, 10);
                     else if (strncmp(argv[i], "req=", 4) == 0)
